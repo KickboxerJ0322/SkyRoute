@@ -1,8 +1,8 @@
-﻿import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createDepartureQuota } from './departureQuota.mjs';
 import { createAeroApi } from './aeroApi.mjs';
 import { ApiError } from './cache.mjs';
 import { createFlightCommentator } from './gemini.mjs';
@@ -20,41 +20,12 @@ async function readJson(req, maxBytes=65536) {
   }
   try { return JSON.parse(body || '{}'); } catch { throw new ApiError(400,'INVALID_JSON'); }
 }
-function credentialDigest(credentials) {
-  return createHash('sha256').update(credentials, 'utf8').digest();
-}
-
-function createBasicAuthCheck() {
-  const password = process.env.SKYROUTE_BASIC_AUTH_PASSWORD;
-  if (!password) {
-    if (process.env.K_SERVICE) {
-      throw new Error('SKYROUTE_BASIC_AUTH_PASSWORD is required on Cloud Run');
-    }
-    return () => true;
-  }
-
-  const expected = credentialDigest(`skyroute:${password}`);
-  return (authorization) => {
-    const match = /^Basic +([A-Za-z0-9+/]+={0,2})$/i.exec(authorization ?? '');
-    if (!match) return false;
-    const credentials = Buffer.from(match[1], 'base64').toString('utf8');
-    return timingSafeEqual(credentialDigest(credentials), expected);
-  };
-}
-
-export function createApp({api=createAeroApi(),ai=createFlightCommentator(),tts=createTts(),sigmet=createSigmetService(),nowcast=createNowcastService(),aviationWeather=createAviationWeatherService(),dist=resolve('dist')}={}) {
-  const isAuthorized = createBasicAuthCheck();
+export function createApp({quota=createDepartureQuota(),api=createAeroApi(),ai=createFlightCommentator(),tts=createTts(),sigmet=createSigmetService(),nowcast=createNowcastService(),aviationWeather=createAviationWeatherService(),dist=resolve('dist')}={}) {
   return createServer(async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');
     const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
     try {
       const url=new URL(req.url,'http://localhost');
-      const isHealthCheck = url.pathname === '/api/health' &&
-        (req.method === 'GET' || req.method === 'HEAD');
-      if (!isHealthCheck && !isAuthorized(req.headers.authorization)) {
-        res.setHeader('WWW-Authenticate', 'Basic realm="SkyRoute", charset="UTF-8"');
-        return json(401, { error: 'UNAUTHORIZED' });
-      }
       if(url.pathname==='/api/ai/flight-commentary') {
         if(req.method!=='POST') return json(405,{error:'METHOD_NOT_ALLOWED'});
         const payload=await readJson(req);
@@ -91,10 +62,14 @@ export function createApp({api=createAeroApi(),ai=createFlightCommentator(),tts=
         const radiusKm=Number(url.searchParams.get('radius')||30);
         return json(200,await nowcast.analyzeArea(lat,lng,radiusKm));
       }
+      if(url.pathname==='/api/flights/departures/quota') return json(200,await quota.status());
       if(url.pathname==='/api/flights/departures') {
         const airport=(url.searchParams.get('airport')||'RJTT').toUpperCase();
         if(!/^(RJTT|RJAA|RJBB|RJOO|RJCC|RJFF|ROAH)$/.test(airport)) throw new ApiError(400,'INVALID_AIRPORT');
-        return json(200,await api.departures(airport));
+        if(req.method!=='GET') return json(405,{error:'METHOD_NOT_ALLOWED'});
+        const usage=await quota.consume();
+        try { return json(200,{...await api.departures(airport),quota:usage}); }
+        catch(error) {error.quota=usage;throw error;}
       }
       if(url.pathname==='/api/account/usage') {
         return json(200,await api.usage());
@@ -130,7 +105,7 @@ export function createApp({api=createAeroApi(),ai=createFlightCommentator(),tts=
       const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.glb':'model/gltf-binary','.svg':'image/svg+xml','.geojson':'application/geo+json; charset=utf-8','.json':'application/json; charset=utf-8'};
       res.writeHead(200,{'Content-Type':types[extname(target)]||'application/octet-stream'});
       res.end(req.method==='HEAD'?undefined:body);
-    } catch(error) { json(error.status||500,{error:error.code&&error instanceof ApiError?error.code:'SERVER_ERROR'}); }
+    } catch(error) { json(error.status||500,{error:error.code&&error instanceof ApiError?error.code:'SERVER_ERROR',...(error.quota?{quota:error.quota}:{})}); }
   });
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
