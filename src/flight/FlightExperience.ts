@@ -166,6 +166,11 @@ export class FlightExperience {
     refresh.title='便一覧を取得（API通信が発生します）';
     refresh.onclick=()=>void this.refreshList();
     listHeader.append(refresh);
+    const quotaLabel=document.createElement('span');
+    quotaLabel.id='departure-quota';quotaLabel.setAttribute('role','status');
+    quotaLabel.style.fontSize='11px';
+    listHeader.after(quotaLabel);
+    void this.updateDepartureQuota();
     const topBar=document.getElementById('top-app-bar')||toolbar;
     new ResizeObserver(()=>element('app').style.setProperty('--top-controls-height',topBar.getBoundingClientRect().height+'px')).observe(topBar);
     this.demoPanel.onSelect(id=>void this.selectDemo(id));
@@ -329,6 +334,19 @@ export class FlightExperience {
     root.querySelector('#live-speak')?.addEventListener('click',()=>void this.speakAiCommentary());
     root.querySelector('#live-stop-speak')?.addEventListener('click',()=>this.stopAiSpeech());
   }
+  private async updateDepartureQuota() {
+    const label=element('departure-quota');
+    try {
+      const response=await fetch('/api/flights/departures/quota');
+      if(!response.ok)throw new Error();
+      this.provider.quota=await response.json();
+      this.showDepartureQuota();
+    } catch {label.textContent='本日の回数：取得不可';}
+  }
+  private showDepartureQuota() {
+    const quota=this.provider.quota;
+    if(quota)element('departure-quota').textContent=`本日 ${quota.used} / ${quota.limit}回（全利用者共通・日本時間）`;
+  }
   private async refreshList() {
     if(this.dataMode!=='LIVE'||this.loadingList)return;
     clearTimeout(this.listTimer);this.loadingList=true;const signal=this.listAbort.signal;
@@ -339,8 +357,8 @@ export class FlightExperience {
       const flights=result.data.filter(f=>f.status==='ENROUTE'||Date.parse(f.scheduledDeparture||'')>=Date.now());
       this.liveView.showList(flights,this.selected?.id||'',result.warning?result.warning:result.stale?'LIVE DATA TEMPORARILY UNAVAILABLE · cached data':result.source==='mock'?'MOCK · 架空の検証データ（実際の運航情報ではありません）':'FlightAware · LIVE');
       this.updateSource(result.stale?' · cached data':'');
-    } catch(error) {if(!signal.aborted){this.liveView.showList([],'','LIVE DATA TEMPORARILY UNAVAILABLE · '+errorText(error)+' · DEMOを利用できます');this.statusLabel.textContent='LIVE DATA TEMPORARILY UNAVAILABLE';}}
-    finally {if(!signal.aborted){this.loadingList=false;(element('refresh-flights') as HTMLButtonElement).disabled=false;}}
+    } catch(error) {if(!signal.aborted){this.liveView.showList([],'','LIVE DATA TEMPORARILY UNAVAILABLE · '+(error instanceof Error&&error.message==='DEPARTURES_DAILY_LIMIT'?'本日の便一覧更新は上限5回に達しました。日本時間0時にリセットされます':errorText(error))+' · DEMOを利用できます');this.statusLabel.textContent='LIVE DATA TEMPORARILY UNAVAILABLE';}}
+    finally {this.showDepartureQuota();if(!signal.aborted){this.loadingList=false;(element('refresh-flights') as HTMLButtonElement).disabled=false;}}
   }
   private updateSource(suffix='') {this.statusLabel.textContent=`${this.dataMode==='DEMO'?'DEMO':this.provider.source==='mock'?'MOCK':'● LIVE'}${this.viewMode==='LIVE'?'':' · '+this.viewMode}${suffix}`;}
   public async inspectLiveFlight(flight:SkyRouteFlight) {

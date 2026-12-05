@@ -1,13 +1,15 @@
-﻿import type { FlightDataProvider } from './FlightDataProvider';
+import type { FlightDataProvider } from './FlightDataProvider';
 import type { FlightDeparture, FlightRoute, Airport } from './types';
 import type { ApiResult, SkyRouteFlight, SkyRouteRoute, SkyRouteTrackPoint, SkyRoutePosition, SkyRouteAirport, SkyRouteWeatherObservation, SkyRouteWeatherForecast } from './liveTypes';
 import { greatCirclePoints } from './liveGeometry';
 export class AeroApiFlightProvider implements FlightDataProvider {
+  quota: {date:string;used:number;limit:number;remaining:number} | null = null;
   source: 'live' | 'mock' = 'mock';
   lastDepartures: ApiResult<SkyRouteFlight[]> | null = null;
   async request<T>(path: string, signal?: AbortSignal): Promise<ApiResult<T>> {
     const response = await fetch('/api/'+path, {signal});
     const body = await response.json();
+    if(body.quota)this.quota=body.quota;
     if(!response.ok) throw new Error(body.error || 'API_UNAVAILABLE');
     this.source = body.source;
     return body;
